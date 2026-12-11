@@ -1,0 +1,171 @@
+---
+title: "blyte: One Loop, a Sealed Gate"
+date: "2026-12-11"
+tags: ["ai-workflows", "rust", "developer-experience", "engineering-rigour"]
+description: "Why I moved from stitched-together agent rules to blyte—a lean Rust coding-agent harness built around isolated git worktrees, OS sandboxing, and a sealed verification gate."
+---
+
+*10 min read • Tags: `ai-workflows`, `rust`, `developer-experience`, `engineering-rigour`*
+
+<Callout>
+**TL;DR:** Prompt rules alone cannot force an AI coding agent to stay honest, and multi-role agent scaffolding adds turns and latency without beating a single well-tooled loop. [**blyte**](https://github.com/dnf0/blyte) (`v0.156.0`, Apache-2.0) is a single static Rust binary built around one thesis: **let the model do the work, and let the harness enforce mechanical invariants.** Steering happens in a calm multi-repo workstation while isolated background implementers work inside sandboxed git worktrees and cannot finish until your repository's real formatter, linter, and test suite pass outside the model's control.
+</Callout>
+
+Earlier this year, I wrote about [enforcing engineering rigour in AI agents](/blog/2026-05-14-enforcing-engineering-rigour-in-ai-agents) by stitching together rule compilers, dependency graphs, workflow skills, and automated review tools. That stack was a big step up from raw chat prompts, yet running it day-to-day exposed a deeper structural problem.
+
+Most coding agents still fail in one of two ways:
+
+1. **Blocking, self-graded single-threaded chat:** The model edits your live working tree while you wait, runs whatever checks it feels like running, and grades its own homework.
+2. **Heavy role-based sub-agent scaffolding:** Planner → coder → tester handoffs, background daemons, and custom memory ledgers that multiply turns, bust prompt caches, and burn spend without outperforming a single well-tooled loop.
+
+**`blyte`** is what grew out of tearing those assumptions down to the studs. Written in Rust across three crates (`blyte-provider`, `blyte-agent`, `blyte-cli`) and shipped as a single static binary with zero Node or Python runtime dependencies, `blyte` replaces advisory workflow prompts with mechanical invariants enforced by the harness.
+
+## Table of Contents
+- [1. The Thesis: One Loop, a Sealed Gate](#1-the-thesis-one-loop-a-sealed-gate)
+- [2. Inside a Dispatched Run](#2-inside-a-dispatched-run)
+- [3. The Live Workstation and Multi-Repo Steering](#3-the-live-workstation-and-multi-repo-steering)
+- [4. Hard Security Invariants](#4-hard-security-invariants)
+- [5. What Was Deleted and What Paired Evals Taught Us](#5-what-was-deleted-and-what-paired-evals-taught-us)
+- [6. What blyte Deliberately Refuses to Do](#6-what-blyte-deliberately-refuses-to-do)
+- [7. Getting Started and Links](#7-getting-started-and-links)
+
+---
+
+## 1. The Thesis: One Loop, a Sealed Gate
+
+Four principles shape every design decision in `blyte`:
+
+- **The model does the work; the harness enforces mechanical invariants.** Static instructions in a system prompt are polite suggestions. OS sandboxes, worktree isolation, base-commit checks, secret redaction, and an unmodifiable verification gate are guarantees.
+- **Turns are the real cost.** Every redundant tool call, sub-agent handoff, or prefix-cache bust compounds into both wall-clock latency and token spend.
+- **A sealed verification gate decides when a run is done.** Your repository's real formatter, linter, and test suite execute *outside* the implementer's tools. The model cannot skip, weaken, or override them.
+- **Separate steering from coding.** You stay unblocked in a calm conversation surface while isolated background implementers work in git worktrees (`.wt/<id>` on `wip/<id>`)—or in-place with automatic pre-run snapshots (`blyte undo`) when working outside git.
+
+`blyte` also avoids locking you into a single UI: you can run it as a standalone web or terminal workstation (`blyte` / `blyte --terminal`), or plug it in as a headless implementer underneath Claude Code or Codex CLI via `blyte skill install`.
+
+---
+
+## 2. Inside a Dispatched Run
+
+A repository's verification contract lives in a small `blyte.toml` (generated from CI via `blyte init`, or written by hand):
+
+```toml
+[dispatch]
+gate = """
+cargo fmt --all --check
+cargo clippy --all-targets -- -D warnings
+cargo test --workspace
+"""
+
+[surface]
+land_check = "scripts/land.sh --check {pr}"
+```
+
+Configuration is layered to avoid polluting target repositories: personal defaults and GitHub account mappings live in `~/.config/blyte/config.toml`, shared verification rules live in `<repo>/blyte.toml`, and external orchestrators or CI can pass `--config <PATH>` or `BLYTE_CONFIG`. Behavioural rules stay just as lean—only two `AGENTS.md` files (global and per-repo, capped at 48k characters and hot-reloaded between turns).
+
+When a task is dispatched (`blyte dispatch`), the harness drives a deterministic lifecycle:
+
+1. **Isolated worktree and cached base check:** `blyte` creates a fresh worktree at `.wt/<id>` on branch `wip/<id>`, runs `[dispatch] setup`, and verifies the untouched base commit (`base_check`, cached in `passed_trees`). If the base commit already fails checks, the run stops immediately as `blocked` rather than burning tokens trying to debug a pre-existing failure.
+2. **OS-enforced sandboxing:** Implementer commands run under **macOS Seatbelt** or **Linux Landlock**, write-confined to the worktree and `TMPDIR`, with outbound network disabled by default and credential environment variables stripped.
+3. **Sealed gate:** When the implementer finishes editing, the harness runs `[dispatch] gate` (up to 10 attempts) before marking the run `verified`.
+4. **Post-run checks and fresh model review:** After the gate passes, `blyte` runs deterministic checks for unlisted files, `[review] risky` paths, silent fallback patterns, and added non-doc comments (`[dispatch] comments`, defaulting to `"review"` so comments are surfaced in review without blocking unless set to `"gate"`). A fresh-context model review inspects the diff, with one automatic `[dispatch] fix_round` on confirmed concerns.
+5. **Combine → Publish → Land:**
+   - Verified runs combine onto `blyte/<request>` (supporting stacked or advancing bases) and re-run the gate together.
+   - `publish` pushes the combined branch and opens or updates a PR via `gh`, supporting multi-account GitHub mappings (`[surface] gh_user` and `[surface.gh_users]`) and automatically closing or archiving superseded PRs (`Supersedes #N`).
+   - `land` runs `[surface] land_check` (auto-defaulting to `scripts/land.sh --check {pr}` or `gh pr checks {pr} --watch`) in a detached worktree, squash-merges with `gh pr merge --squash --match-head-commit`, fast-forwards local `main`, and immediately cleans up combine and merged run worktrees.
+
+Not every task needs a full background implementer loop, so `blyte` provides three specialised paths built on the same primitives:
+
+- **Scoped direct edits (`edit-start` / `edit-finish`):** For documentation or small edits touching up to three files, the surface model edits directly inside a worktree and passes through the exact same sealed gate and fresh model review without spawning a separate implementer loop.
+- **Programmatic parallel plans (`blyte plan --run <plan.md>`):** Validates task dependency DAGs, skips already-verified tasks on resume, dispatches independent waves in parallel (`--max-parallel`), and chains dependent tasks with `--base wip/<dep>`.
+- **Verified research runs (`--research`):** Runs in a read-only scratch repo and writes `.wt/<id>.report.md`. A deterministic verifier checks every cited `path:line` and quoted code block alongside claim checks—any report that fails verification is explicitly stamped `> **Not verified.**`.
+
+---
+
+## 3. The Live Workstation and Multi-Repo Steering
+
+Running `blyte` opens a calm two-pane workstation (with a matching terminal mode via `blyte --terminal`):
+
+- **Left pane — `Design`, `Review`, `Activity`:** `Design` gives you live SSE token-by-token chat, inline `!` / `!!` host shell commands with live streaming and `Ctrl+B` backgrounding, `@` file autocomplete, `/` slash commands, and `Edit`/`Cancel` on queued messages. `Review` presents coloured GitHub-style unified diffs with `+N -M` diffstats, model and USD cost, and `Accept` / `Send back` / `Redo` / `Hold` / `Dismiss` actions.
+- **Right pane — collapsible Inspector (`Cmd+.`):** Shows a rolling per-surface **`Summary`**, live **`Runs`** log tailing (plus active PRs and requests), an interactive click-only System & Data **`Map`** with inline file diffs, and live working-tree **`Changes`**.
+- **0 ms multi-repo switching:** A collapsible **`SURFACES`** rail (`Cmd+\`) proxies `/api/proxy/<surface_id>/api/*` (including SSE streams) through the active surface so switching between repositories happens instantaneously in a single browser tab with zero page reload. Surfaces run detached (`setsid`) by default, track their binary version, and support zero-downtime live `exec` reloads (`/reload` or `Reload all`) while preserving conversation history, live permission mode, and unread notifications.
+
+### Three-Mode Permissions and Surface-Only Tools
+
+Next to the composer's attach control sits a clickable permission pill (`Shift+Tab` or `/mode`):
+
+| Mode | Auto-approved on direct user turns | Still prompts |
+| :--- | :--- | :--- |
+| **`Ask`** *(default)* | Sandboxed reads, searches, and worktree dispatches | Unsandboxed commands, outside-sandbox writes, mutating MCP, `land` |
+| **`Trusted`** | Unsandboxed host commands, outside-sandbox writes, `publish` | Mutating MCP, `land` |
+| **`Auto`** | All direct user turns (replaces boolean YOLO; `--yolo` remains an alias) | Hard invariants below never relax |
+
+Only direct user turns in the surface—never implementers and never inter-surface peer messages—have access to `blyte`'s built-in surface tools:
+
+- **Native Rust CDP `browser` tool:** Zero Node or Playwright dependencies and 0 MB idle memory. Launches Chrome lazily with a locked persistent profile (`~/.local/state/blyte/browser-profile`), interactive accessibility-tree `[e1]`/`[e2]` refs, multimodal PNG screenshots, and a `blyte is working here` overlay with an animated cursor when `visible: true`.
+- **Built-in `web_fetch` and `web_search`:** Zero-key HTTPS fetching with strict SSRF IP blocking across DNS and redirects (`30 s` timeout, `4 MiB` raw cap, `48 KiB` text cap), paired with DuckDuckGo, Brave, or Tavily search.
+- **Native MCP client:** Supports Stdio and Streamable HTTP with OAuth 2.1 PKCE and DCR (plus non-DCR `client_id`/`client_secret`), one-click Notion and Slack presets, deferred schema loading (`mcp_load_tools` above 30 tools or 48 KiB), per-tool `Always allow`, and cross-surface token sync.
+- **Multi-surface coordination (`surfaces` and `tell`):** Surfaces can discover and message each other by name or folder—and, with approval, start a detached `--no-open` surface in another repo. In fact, the briefing for this very post came from asking my running `blyte` surface for an up-to-date summary over `tell`.
+
+Under the hood, `blyte` speaks to **Gemini** (API and Vertex AI with explicit `cachedContents` prefix caching and background ADC refresh), **Anthropic** (streaming, prompt caching, and `cache_write` pricing), **OpenAI / OpenRouter**, **ChatGPT OAuth**, and **Ollama** (NDJSON streaming), with a zero-LLM auth health banner and custom `[[surface.auth_checks]]` (for example, AWS SSO).
+
+---
+
+## 4. Hard Security Invariants
+
+Autonomy is only useful if the guardrails stay bolted to the floor. Even in `Auto` mode, four invariants are never relaxed:
+
+1. **Isolated implementers:** Dispatched implementers always run sandboxed and offline by default inside isolated worktrees; they never push or merge.
+2. **Unbypassable gates:** Sealed verification gates and `land_check` always run and abort immediately on failure.
+3. **Zero-authority peer messages:** Messages sent from another surface via `tell` carry zero user authority—they can never trigger `publish`, `land`, `!` shell execution, `web_*`, `browser`, auto-approvals, or recursive surface spawning.
+4. **End-to-end secret redaction:** Tool output, logs, transcripts, streaming chunks, and MCP/web responses are scrubbed for known token formats, environment secrets, base64/hex/line-split encodings, and high-entropy secret assignments.
+
+Full details live in the [blyte security model](https://dnf0.github.io/blyte/security/).
+
+---
+
+## 5. What Was Deleted and What Paired Evals Taught Us
+
+The hardest part of building an agent harness is deleting clever features that feel productive but lose in measurement. Earlier versions of `blyte` included an MCP server, a detached daemon, a state-machine worktree engine, a TDD mode, LLM-written fold notes, an action ledger, and four competing context strategies. Repeated paired evaluations showed they did not win on completion rate, turn count, or spend—so I deleted all of them.
+
+To keep harness overhead honest, `blyte` tracks paired `blyte-eval` `--core` benchmarks against peer harnesses under a single fixed frontier model (`gemini-4-neon-high`) across **9 real SWE repositories** (63/63 paired runs, 0 infrastructure skips, timeouts, or caps). This is a paired harness-efficiency study isolating loop overhead—not a full SWE-bench leaderboard claim—and reporting both recent releases keeps run-to-run variance transparent:
+
+| Harness | Pass Rate (`n=9`) | Total Spend | Wall Time | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| **`blyte` `200k` (`v0.120.1`)** | 7/9 (77.8%) | $26.11 ($3.73/pass) | 170.4 m | 390 turns, 0 cache-0 busts; median 1133 s |
+| **`blyte` `200k` (`v0.152.0`, default)** | 7/9 (77.8%) | $28.67 ($4.10/pass) | 178.4 m | 382 turns (lowest of any arm), 1 cache-0 bust; median 1194 s |
+| `pi` | — | $28.56 | 189.0 m | Peer baseline |
+| `agy` | — | $29.53 | 232.2 m | Peer baseline |
+| `dsh` | — | $31.03 | 188.8 m | Peer baseline |
+
+At `v0.152.0`, `blyte` recorded the lowest turn count of any arm (`382` turns), faster wall time than all three peer harnesses (`178.4 m`, median `1194 s`), and the strongest partial score on `meriyah` (`48/49` fail-to-pass tests), with only `1` cache-0 bust (`0` at `v0.120.1`). The +$2.56 difference between `v0.120.1` and `v0.152.0` reflects normal run-to-run thinking and input variance while staying cheaper than `agy` and `dsh` and within $0.11 of `pi`.
+
+### The Context-Folding Lesson
+
+One ablation was stark enough to reshape the default architecture. Aggressive mechanical folding at `48k` tokens triggered **33 prefix-cache busts** and **43% more turns** (558 vs 390) on Gemini 4 Neon—where uncached input costs 20× cached input. Folding early to "save context" destroyed prefix caching and made runs slower and more expensive.
+
+`blyte` now performs purely mechanical (zero-LLM) folding of older tool outputs only once verbatim history crosses **`200,000` tokens** (automatically clamped to `min(200_000, context_window * 3 / 4)` for smaller-context models). Full benchmark breakdowns are published at [dnf0.github.io/blyte/benchmarks](https://dnf0.github.io/blyte/benchmarks/).
+
+---
+
+## 6. What blyte Deliberately Refuses to Do
+
+A harness is defined as much by what it leaves out as by what it ships:
+
+- **No role-based sub-agent pipelines on a single coupled task.** Splitting one tightly coupled change across "planner", "coder", and "tester" personas burns turns without improving pass rates.
+- **No letting the coding model weaken its own gate.** The verification contract belongs to the repository and the human, never the implementer.
+- **No default wall-clock or turn caps hobbling healthy runs.** `max_seconds` and `max_turns` are opt-in; stall/loop detection and optional `max_cost` guard budgets without killing productive runs mid-flight.
+- **No manual Git stage/commit/push buttons cluttering the Inspector.** Review diffs, accept or send back, and let the verified combine → publish → land pipeline handle the Git plumbing.
+
+---
+
+## 7. Getting Started and Links
+
+The day-to-day flow takes three steps: run `blyte init` once in a repository, run `blyte` to open the workstation, steer in `Design` while background worktrees code and pass the gate, inspect diffs in `Review`, and ask `blyte` to publish and land.
+
+- **GitHub Repository (Apache-2.0):** [github.com/dnf0/blyte](https://github.com/dnf0/blyte)
+- **Documentation & Interactive Surface Walkthrough:** [dnf0.github.io/blyte](https://dnf0.github.io/blyte/) (see `/workflow/` for a click-through surface simulation)
+- **Paired Harness Benchmarks:** [dnf0.github.io/blyte/benchmarks](https://dnf0.github.io/blyte/benchmarks/)
+- **Security Model:** [dnf0.github.io/blyte/security](https://dnf0.github.io/blyte/security/)
+
+---
+*Transparency Note: This blog post was drafted with `blyte` itself, using a live cross-surface briefing fetched directly from the `blyte` repository.*
