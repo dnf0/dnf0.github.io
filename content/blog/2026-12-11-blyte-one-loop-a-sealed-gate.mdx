@@ -13,7 +13,9 @@ description: "Why the rule-compiler and skill-scaffolding approach to AI agents 
 
 Earlier this year, I wrote about [enforcing engineering rigour in AI agents](/blog/2026-05-14-enforcing-engineering-rigour-in-ai-agents) by stitching together cross-provider rule compilers, pre-computed dependency graphs, prompt-driven TDD state machines, and bolted-on review loops. Looking back now, those ideas are already outdated.
 
-They were workarounds for weaker models and missing harness primitives—and in practice, wrapping a strong model in layers of advisory prompts and ceremony does more harm than good. Most coding agents still fall into one of two failure modes:
+They were workarounds for weaker models and missing harness primitives—and the empirical evidence has caught up with them. Wrapping a strong model in layers of advisory prompts, repository overviews, and workflow ceremony often does more harm than good: controlled evaluations of repository-level `AGENTS.md` files found they did not generally improve coding-agent task success rates while increasing inference cost by over 20% on average [1](#references); long-context studies show accuracy degrades as irrelevant tokens and distractors accumulate in a finite attention budget [2](#references), [3](#references); and Anthropic's own agent engineering guidance notes that smarter models require less prescriptive scaffolding and favour simple, composable loops over brittle prompt logic or stale pre-computed indexes [4](#references), [5](#references).
+
+Most coding agents still fall into one of two failure modes:
 
 1. **Blocking, self-graded single-threaded chat:** The model edits your live working tree while you wait, runs whatever checks it feels like running, and grades its own homework.
 2. **Heavy role-based sub-agent and skill scaffolding:** Pre-baked graphs, planner → coder → tester handoffs, background daemons, and custom memory ledgers that multiply turns, bust prompt caches, and burn spend without outperforming a single well-tooled loop.
@@ -28,6 +30,7 @@ They were workarounds for weaker models and missing harness primitives—and in 
 - [5. What Was Deleted and What Paired Evals Taught Us](#5-what-was-deleted-and-what-paired-evals-taught-us)
 - [6. What blyte Deliberately Refuses to Do](#6-what-blyte-deliberately-refuses-to-do)
 - [7. Getting Started and Links](#7-getting-started-and-links)
+- [References](#references)
 
 ---
 
@@ -133,9 +136,9 @@ To keep harness overhead honest, `blyte` tracks paired `blyte-eval` `--core` ben
 | :--- | :--- | :--- | :--- | :--- |
 | **`blyte` `200k` (`v0.120.1`)** | 7/9 (77.8%) | $26.11 ($3.73/pass) | 170.4 m | 390 turns, 0 cache-0 busts; median 1133 s |
 | **`blyte` `200k` (`v0.152.0`, default)** | 7/9 (77.8%) | $28.67 ($4.10/pass) | 178.4 m | 382 turns (lowest of any arm), 1 cache-0 bust; median 1194 s |
-| `pi` | — | $28.56 | 189.0 m | Peer baseline |
-| `agy` | — | $29.53 | 232.2 m | Peer baseline |
-| `dsh` | — | $31.03 | 188.8 m | Peer baseline |
+| `pi` (`1.8.0`) | 7/9 (77.8%) | $28.56 ($4.08/pass) | 189.0 m | Peer baseline; median 1300 s |
+| `agy` (`1.5.25`) | 7/9 (77.8%) | $29.53 ($4.22/pass) | 232.2 m | Peer baseline; median 1404 s |
+| `dsh` (`0.2.2-rc.5`) | 7/9 (77.8%) | $31.03 ($4.43/pass) | 188.8 m | Peer baseline; median 1347 s |
 
 At `v0.152.0`, `blyte` recorded the lowest turn count of any arm (`382` turns), faster wall time than all three peer harnesses (`178.4 m`, median `1194 s`), and the strongest partial score on `meriyah` (`48/49` fail-to-pass tests), with only `1` cache-0 bust (`0` at `v0.120.1`). The +$2.56 difference between `v0.120.1` and `v0.152.0` reflects normal run-to-run thinking and input variance while staying cheaper than `agy` and `dsh` and within $0.11 of `pi`.
 
@@ -166,6 +169,14 @@ The day-to-day flow takes three steps: run `blyte init` once in a repository, ru
 - **Documentation & Interactive Surface Walkthrough:** [dnf0.github.io/blyte](https://dnf0.github.io/blyte/) (see `/workflow/` for a click-through surface simulation)
 - **Paired Harness Benchmarks:** [dnf0.github.io/blyte/benchmarks](https://dnf0.github.io/blyte/benchmarks/)
 - **Security Model:** [dnf0.github.io/blyte/security](https://dnf0.github.io/blyte/security/)
+
+## References
+
+1. [Evaluating AGENTS.md: Are Repository-Level Context Files Helpful for Coding Agents? (Gloaguen et al., 2026)](https://arxiv.org/abs/2602.11988) — Controlled evaluation showing repository context files do not generally improve task success rates while increasing inference cost by over 20% on average.
+2. [Context Rot: How Increasing Input Tokens Impacts LLM Performance (Hong, Troynikov, & Huber, Chroma Research, 2025)](https://research.trychroma.com/context-rot) — Empirical evaluation across 18 LLMs showing non-uniform accuracy degradation as input length and distractors grow.
+3. [Large Language Models Can Be Easily Distracted by Irrelevant Context (Shi et al., ICML 2023)](https://arxiv.org/abs/2302.00093) — Controlled reasoning study demonstrating performance drops when irrelevant context is introduced.
+4. [Effective context engineering for AI agents (Anthropic, 2025)](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents) — Guidance on treating context as a finite attention budget, avoiding brittle prompt logic and stale pre-computed indexes, and letting stronger models explore just-in-time.
+5. [Building effective agents (Anthropic, 2024)](https://www.anthropic.com/engineering/building-effective-agents) — Case for simple, composable loops over complex agent frameworks, adding complexity only when evals show measurable gains.
 
 ---
 *Transparency Note: This blog post was drafted with `blyte` itself, using a live cross-surface briefing fetched directly from the `blyte` repository.*
