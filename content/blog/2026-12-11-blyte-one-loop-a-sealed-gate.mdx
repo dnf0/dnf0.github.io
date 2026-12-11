@@ -2,21 +2,21 @@
 title: "blyte: One Loop, a Sealed Gate"
 date: "2026-12-11"
 tags: ["ai-workflows", "rust", "developer-experience", "engineering-rigour"]
-description: "Why I moved from stitched-together agent rules to blyte—a lean Rust coding-agent harness built around isolated git worktrees, OS sandboxing, and a sealed verification gate."
+description: "Why the rule-compiler and skill-scaffolding approach to AI agents is already outdated—and how blyte replaces it with a lean Rust harness built around isolated git worktrees, OS sandboxing, and a sealed verification gate."
 ---
 
 *10 min read • Tags: `ai-workflows`, `rust`, `developer-experience`, `engineering-rigour`*
 
 <Callout>
-**TL;DR:** Prompt rules alone cannot force an AI coding agent to stay honest, and multi-role agent scaffolding adds turns and latency without beating a single well-tooled loop. [**blyte**](https://github.com/dnf0/blyte) (`v0.156.0`, Apache-2.0) is a single static Rust binary built around one thesis: **let the model do the work, and let the harness enforce mechanical invariants.** Steering happens in a calm multi-repo workstation while isolated background implementers work inside sandboxed git worktrees and cannot finish until your repository's real formatter, linter, and test suite pass outside the model's control.
+**TL;DR:** Prompt rules, pre-built code graphs, and multi-role skill stacks are already outdated—they add turns, stale context, and latency without beating a single well-tooled loop. [**blyte**](https://github.com/dnf0/blyte) (`v0.156.0`, Apache-2.0) is a single static Rust binary built around one thesis: **let the model do the work, and let the harness enforce mechanical invariants.** Steering happens in a calm multi-repo workstation while isolated background implementers work inside sandboxed git worktrees and cannot finish until your repository's real formatter, linter, and test suite pass outside the model's control.
 </Callout>
 
-Earlier this year, I wrote about [enforcing engineering rigour in AI agents](/blog/2026-05-14-enforcing-engineering-rigour-in-ai-agents) by stitching together rule compilers, dependency graphs, workflow skills, and automated review tools. That stack was a big step up from raw chat prompts, yet running it day-to-day exposed a deeper structural problem.
+Earlier this year, I wrote about [enforcing engineering rigour in AI agents](/blog/2026-05-14-enforcing-engineering-rigour-in-ai-agents) by stitching together cross-provider rule compilers, pre-computed dependency graphs, prompt-driven TDD state machines, and bolted-on review loops. Looking back now, those ideas are already outdated.
 
-Most coding agents still fail in one of two ways:
+They were workarounds for weaker models and missing harness primitives—and in practice, wrapping a strong model in layers of advisory prompts and ceremony does more harm than good. Most coding agents still fall into one of two failure modes:
 
 1. **Blocking, self-graded single-threaded chat:** The model edits your live working tree while you wait, runs whatever checks it feels like running, and grades its own homework.
-2. **Heavy role-based sub-agent scaffolding:** Planner → coder → tester handoffs, background daemons, and custom memory ledgers that multiply turns, bust prompt caches, and burn spend without outperforming a single well-tooled loop.
+2. **Heavy role-based sub-agent and skill scaffolding:** Pre-baked graphs, planner → coder → tester handoffs, background daemons, and custom memory ledgers that multiply turns, bust prompt caches, and burn spend without outperforming a single well-tooled loop.
 
 **`blyte`** is what grew out of tearing those assumptions down to the studs. Written in Rust across three crates (`blyte-provider`, `blyte-agent`, `blyte-cli`) and shipped as a single static binary with zero Node or Python runtime dependencies, `blyte` replaces advisory workflow prompts with mechanical invariants enforced by the harness.
 
