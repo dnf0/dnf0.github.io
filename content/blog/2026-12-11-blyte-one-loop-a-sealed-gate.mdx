@@ -18,7 +18,7 @@ They were workarounds for weaker models and missing harness primitives—and the
 Most coding agents still fall into one of two failure modes:
 
 1. **Blocking, self-graded single-threaded chat:** The model edits your live working tree while you wait, runs whatever checks it feels like running, and grades its own homework.
-2. **Heavy role-based sub-agent and skill scaffolding:** Pre-baked graphs, planner → coder → tester handoffs, background daemons, and custom memory ledgers that multiply turns, bust prompt caches, and burn spend without outperforming a single well-tooled loop.
+2. **Heavy role-based sub-agent and skill scaffolding:** Pre-baked graphs, planner → coder → tester handoffs, background daemons, and custom memory ledgers that fragment context, introduce conflicting implicit decisions across agents, multiply turns, and often yield minimal benchmark gains over a single well-tooled loop [6](#references), [7](#references).
 
 **`blyte`** is what grew out of tearing those assumptions down to the studs. Written in Rust across three crates (`blyte-provider`, `blyte-agent`, `blyte-cli`) and shipped as a single static binary with zero Node or Python runtime dependencies, `blyte` replaces advisory workflow prompts with mechanical invariants enforced by the harness.
 
@@ -90,7 +90,7 @@ Running `blyte` opens a calm two-pane workstation (with a matching terminal mode
 
 - **Left pane — `Design`, `Review`, `Activity`:** `Design` gives you live SSE token-by-token chat, inline `!` / `!!` host shell commands with live streaming and `Ctrl+B` backgrounding, `@` file autocomplete, `/` slash commands, and `Edit`/`Cancel` on queued messages. `Review` presents coloured GitHub-style unified diffs with `+N -M` diffstats, model and USD cost, and `Accept` / `Send back` / `Redo` / `Hold` / `Dismiss` actions.
 - **Right pane — collapsible Inspector (`Cmd+.`):** Shows a rolling per-surface **`Summary`**, live **`Runs`** log tailing (plus active PRs and requests), an interactive click-only System & Data **`Map`** with inline file diffs, and live working-tree **`Changes`**.
-- **0 ms multi-repo switching:** A collapsible **`SURFACES`** rail (`Cmd+\`) proxies `/api/proxy/<surface_id>/api/*` (including SSE streams) through the active surface so switching between repositories happens instantaneously in a single browser tab with zero page reload. Surfaces run detached (`setsid`) by default, track their binary version, and support zero-downtime live `exec` reloads (`/reload` or `Reload all`) while preserving conversation history, live permission mode, and unread notifications.
+- **Zero-reload multi-repo switching:** A collapsible **`SURFACES`** rail (`Cmd+\`) proxies `/api/proxy/<surface_id>/api/*` (including SSE streams) through the active surface so switching between repositories happens instantaneously in a single browser tab with no page reload. Surfaces run detached (`setsid`) by default, track their binary version, and support zero-downtime live `exec` reloads (`/reload` or `Reload all`) while preserving conversation history, live permission mode, and unread notifications.
 
 ### Three-Mode Permissions and Surface-Only Tools
 
@@ -104,7 +104,7 @@ Next to the composer's attach control sits a clickable permission pill (`Shift+T
 
 Only direct user turns in the surface—never implementers and never inter-surface peer messages—have access to `blyte`'s built-in surface tools:
 
-- **Native Rust CDP `browser` tool:** Zero Node or Playwright dependencies and 0 MB idle memory. Launches Chrome lazily with a locked persistent profile (`~/.local/state/blyte/browser-profile`), interactive accessibility-tree `[e1]`/`[e2]` refs, multimodal PNG screenshots, and a `blyte is working here` overlay with an animated cursor when `visible: true`.
+- **Native Rust CDP `browser` tool:** Zero Node or Playwright dependencies and zero idle browser memory—Chrome launches lazily on demand with a locked persistent profile (`~/.local/state/blyte/browser-profile`), interactive accessibility-tree `[e1]`/`[e2]` refs, multimodal PNG screenshots, and a `blyte is working here` overlay with an animated cursor when `visible: true`.
 - **Built-in `web_fetch` and `web_search`:** Zero-key HTTPS fetching with strict SSRF IP blocking across DNS and redirects (`30 s` timeout, `4 MiB` raw cap, `48 KiB` text cap), paired with DuckDuckGo, Brave, or Tavily search.
 - **Native MCP client:** Supports Stdio and Streamable HTTP with OAuth 2.1 PKCE and DCR (plus non-DCR `client_id`/`client_secret`), one-click Notion and Slack presets, deferred schema loading (`mcp_load_tools` above 30 tools or 48 KiB), per-tool `Always allow`, and cross-surface token sync.
 - **Multi-surface coordination (`surfaces` and `tell`):** Surfaces can discover and message each other by name or folder—and, with approval, start a detached `--no-open` surface in another repo. In fact, the briefing for this very post came from asking my running `blyte` surface for an up-to-date summary over `tell`.
@@ -128,9 +128,9 @@ Full details live in the [blyte security model](https://dnf0.github.io/blyte/sec
 
 ## 5. What Was Deleted and What Paired Evals Taught Us
 
-The hardest part of building an agent harness is deleting clever features that feel productive but lose in measurement. Earlier versions of `blyte` included an MCP server, a detached daemon, a state-machine worktree engine, a TDD mode, LLM-written fold notes, an action ledger, and four competing context strategies. Repeated paired evaluations showed they did not win on completion rate, turn count, or spend—so I deleted all of them.
+The hardest part of building an agent harness is deleting clever features that feel productive but lose in measurement. Earlier versions of `blyte` included an MCP server, a detached daemon, a state-machine worktree engine, a TDD mode, LLM-written fold notes, an action ledger, and four competing context strategies. Following `blyte`'s manifesto rule that every mechanism must win in same-model paired evaluations or be removed [9](#references), I deleted all of them.
 
-To keep harness overhead honest, `blyte` tracks paired `blyte-eval` `--core` benchmarks against peer harnesses under a single fixed frontier model (`gemini-4-neon-high`) across **9 real SWE repositories** (63/63 paired runs, 0 infrastructure skips, timeouts, or caps). This is a paired harness-efficiency study isolating loop overhead—not a full SWE-bench leaderboard claim—and reporting both recent releases keeps run-to-run variance transparent:
+To keep harness overhead honest, `blyte` tracks paired `blyte-eval` `--core` benchmarks against peer harnesses under a single fixed frontier model (`gemini-4-neon-high`) across **9 real SWE repositories** (63/63 paired runs, 0 infrastructure skips, timeouts, or caps) [8](#references). This is a paired harness-efficiency study isolating loop overhead—not a full SWE-bench leaderboard claim—and reporting both recent releases keeps run-to-run variance transparent:
 
 | Harness | Pass Rate (`n=9`) | Total Spend | Wall Time | Notes |
 | :--- | :--- | :--- | :--- | :--- |
@@ -140,13 +140,13 @@ To keep harness overhead honest, `blyte` tracks paired `blyte-eval` `--core` ben
 | `agy` (`1.5.25`) | 7/9 (77.8%) | $29.53 ($4.22/pass) | 232.2 m | Peer baseline; median 1404 s |
 | `dsh` (`0.2.2-rc.5`) | 7/9 (77.8%) | $31.03 ($4.43/pass) | 188.8 m | Peer baseline; median 1347 s |
 
-At `v0.152.0`, `blyte` recorded the lowest turn count of any arm (`382` turns), faster wall time than all three peer harnesses (`178.4 m`, median `1194 s`), and the strongest partial score on `meriyah` (`48/49` fail-to-pass tests), with only `1` cache-0 bust (`0` at `v0.120.1`). The +$2.56 difference between `v0.120.1` and `v0.152.0` reflects normal run-to-run thinking and input variance while staying cheaper than `agy` and `dsh` and within $0.11 of `pi`.
+At `v0.152.0`, `blyte` recorded the lowest turn count of any arm (`382` turns), faster wall time than all three peer harnesses (`178.4 m`, median `1194 s`), and the strongest partial score on `meriyah` (`48/49` fail-to-pass tests), with only `1` cache-0 bust (`0` at `v0.120.1`) [8](#references). The +$2.56 difference between `v0.120.1` and `v0.152.0` reflects normal run-to-run thinking and input variance while staying cheaper than `agy` and `dsh` and within $0.11 of `pi` [8](#references).
 
 ### The Context-Folding Lesson
 
-One ablation was stark enough to reshape the default architecture. Aggressive mechanical folding at `48k` tokens triggered **33 prefix-cache busts** and **43% more turns** (558 vs 390) on Gemini 4 Neon—where uncached input costs 20× cached input. Folding early to "save context" destroyed prefix caching and made runs slower and more expensive.
+One ablation was stark enough to reshape the default architecture. Aggressive mechanical folding at `48k` tokens triggered **33 prefix-cache busts** and **43% more turns** (558 vs 390) on Gemini 4 Neon—where uncached input costs 20× cached input (`$3.00` vs `$0.15` per million tokens) [8](#references). Folding early to "save context" destroyed prefix caching and made runs slower and more expensive.
 
-`blyte` now performs purely mechanical (zero-LLM) folding of older tool outputs only once verbatim history crosses **`200,000` tokens** (automatically clamped to `min(200_000, context_window * 3 / 4)` for smaller-context models). Full benchmark breakdowns are published at [dnf0.github.io/blyte/benchmarks](https://dnf0.github.io/blyte/benchmarks/).
+`blyte` now performs purely mechanical (zero-LLM) folding of older tool outputs only once verbatim history crosses **`200,000` tokens** (automatically clamped to `min(200_000, context_window * 3 / 4)` for smaller-context models) [8](#references), [9](#references).
 
 ---
 
@@ -154,7 +154,7 @@ One ablation was stark enough to reshape the default architecture. Aggressive me
 
 A harness is defined as much by what it leaves out as by what it ships:
 
-- **No role-based sub-agent pipelines on a single coupled task.** Splitting one tightly coupled change across "planner", "coder", and "tester" personas burns turns without improving pass rates.
+- **No role-based sub-agent pipelines on a single coupled task.** Splitting one tightly coupled change across "planner", "coder", and "tester" personas fragments context, causes conflicting implicit decisions, and burns turns without reliable pass-rate gains [6](#references), [7](#references).
 - **No letting the coding model weaken its own gate.** The verification contract belongs to the repository and the human, never the implementer.
 - **No default wall-clock or turn caps hobbling healthy runs.** `max_seconds` and `max_turns` are opt-in; stall/loop detection and optional `max_cost` guard budgets without killing productive runs mid-flight.
 - **No manual Git stage/commit/push buttons cluttering the Inspector.** Review diffs, accept or send back, and let the verified combine → publish → land pipeline handle the Git plumbing.
@@ -177,6 +177,10 @@ The day-to-day flow takes three steps: run `blyte init` once in a repository, ru
 3. [Large Language Models Can Be Easily Distracted by Irrelevant Context (Shi et al., ICML 2023)](https://arxiv.org/abs/2302.00093) — Controlled reasoning study demonstrating performance drops when irrelevant context is introduced.
 4. [Effective context engineering for AI agents (Anthropic, 2025)](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents) — Guidance on treating context as a finite attention budget, avoiding brittle prompt logic and stale pre-computed indexes, and letting stronger models explore just-in-time.
 5. [Building effective agents (Anthropic, 2024)](https://www.anthropic.com/engineering/building-effective-agents) — Case for simple, composable loops over complex agent frameworks, adding complexity only when evals show measurable gains.
+6. [Don't Build Multi-Agents (Walden Yan, Cognition, 2025)](https://cognition.ai/blog/dont-build-multi-agents) — Principles of context engineering explaining why splitting coupled tasks across sub-agents fragments context and creates conflicting implicit decisions.
+7. [Why Do Multi-Agent LLM Systems Fail? (Cemri et al., UC Berkeley, 2025)](https://arxiv.org/abs/2503.13657) — Empirical taxonomy (MAST) across 1,600+ traces from 7 multi-agent frameworks documenting minimal benchmark gains alongside systematic system-design, inter-agent misalignment, and task-verification failures.
+8. [blyte Paired Harness Benchmarks](https://dnf0.github.io/blyte/benchmarks/) — Full `n=9` `--core` paired evaluation methodology, token/cost breakdowns, and `48k`/`100k`/`200k` fold-budget ablation data.
+9. [blyte Architecture & Manifesto](https://dnf0.github.io/blyte/architecture/) — Component architecture, runtime invariants, design principles, and [release history](https://github.com/dnf0/blyte/releases).
 
 ---
 *Transparency Note: This blog post was drafted with `blyte` itself, using a live cross-surface briefing fetched directly from the `blyte` repository.*
